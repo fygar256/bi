@@ -1,1 +1,0 @@
-長さがN未満のファイルでも、i,Iコマンドで、`start,end I xx yy zz`(end>=N)とすると、startからendまでxx yy zzで埋め尽くすようにしてください。start>=Nならば、NからStart直前には00を挿入するように。
