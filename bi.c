@@ -297,6 +297,11 @@ void   display_free(Display *disp);
 typedef struct {
     MemoryBuffer *memory;
     Display      *display;
+    /* {} 式が拒否された印。UNKNOWN だけでは「アドレスの省略」と区別できず、
+     * カレント位置へ黙って書き込んでしまうため、別に覚えておく。
+     * editor_commandline_single() が文ごとに消し、editor_expr_rejected()
+     * が調べる (bi.py の Parser.expr_error と同じ)。 */
+    bool          expr_error;
 } Parser;
 
 void     parser_init(Parser *parser, MemoryBuffer *mem, Display *disp);
@@ -1721,7 +1726,7 @@ void display_repaint(Display *disp, const char *filename) {
          *   1行目: utf8 = u/a ("6" の桁)  モード = o/i ("7" の桁)
          *   2行目: modified = m/n ("7" の桁) */
         char t8[128];
-        snprintf(t8, sizeof(t8), "%-43s%c%c", "bi C 3.5.3 by Taisuke Maekawa",
+        snprintf(t8, sizeof(t8), "%-43s%c%c", "bi C 3.5.4 by Taisuke Maekawa",
                  disp->utf8 ? 'u' : 'a', disp->insmod ? 'i' : 'o');
         display_putline(disp, 0, t8);
         terminal_color(disp->term, 5, 0);
@@ -1734,7 +1739,7 @@ void display_repaint(Display *disp, const char *filename) {
     } else {
     char tw[160];
     snprintf(tw, sizeof(tw),
-             "bi C version 3.5.3 by Taisuke Maekawa           utf8mode:%s     %s",
+             "bi C version 3.5.4 by Taisuke Maekawa           utf8mode:%s     %s",
              disp->utf8 ? "on " : "off",
              disp->insmod ? "insert   " : "overwrite");
     display_putline(disp, 0, tw);
@@ -1985,6 +1990,7 @@ void display_free(Display *disp) {
 void parser_init(Parser *parser, MemoryBuffer *mem, Display *disp) {
     parser->memory = mem;
     parser->display = disp;
+    parser->expr_error = false;
 }
 
 size_t parser_skipspc(const char *s, size_t idx) {
@@ -2022,6 +2028,9 @@ uint64_t parser_get_value(Parser *parser, const char *s, size_t *idx) {
         v = parser_to_abs(v);
     } else if (ch == '{') {
         // {} 構文 - Pythonのeval()を使用
+        /* 評価に成功したときだけ元へ戻す (途中の return は全て拒否扱い) */
+        bool prev_error = parser->expr_error;
+        parser->expr_error = true;
         (*idx)++;
         char expr[1024];
         size_t expr_idx = 0;
@@ -2100,6 +2109,7 @@ uint64_t parser_get_value(Parser *parser, const char *s, size_t *idx) {
             return UNKNOWN;
         }
         unlink(tmp_path);
+        parser->expr_error = prev_error;
     } else if (ch == '^') {
         /* '^' はファイル先頭を表す値 (bi.doc 記載の仕様)。
          *
@@ -2779,6 +2789,10 @@ bool filemgr_writefile_partial(FileManager *fmgr, const char *filename,
      *   ② offset に新データを書く
      *   ③ テールをその直後に書く
      *   ④ ftruncate して余剰バイトを除去
+     *
+     * 長さが変わらないときはテールが動かないので、①③④を省いてその場で
+     * 上書きする。巨大なファイルの一部だけを直すときに、後続データを
+     * 全部メモリへ読み込まずに済む。
      * --------------------------------------------------------------- */
 
     /* ① テールを読み退ける */
@@ -2789,8 +2803,9 @@ bool filemgr_writefile_partial(FileManager *fmgr, const char *filename,
     size_t tail_start = g_partial.offset + g_partial.length;
     uint8_t *tail_buf = NULL;
     size_t   tail_len = 0;
+    bool     same_length = (fmgr->memory->mem.size == g_partial.length);
 
-    if (tail_start < (size_t)file_size) {
+    if (!same_length && tail_start < (size_t)file_size) {
         tail_len = (size_t)file_size - tail_start;
         tail_buf = malloc(tail_len);
         if (!tail_buf) {
@@ -2839,12 +2854,16 @@ bool filemgr_writefile_partial(FileManager *fmgr, const char *filename,
 
     /* ④ 余剰バイトを除去 */
     long new_size = (long)(g_partial.offset + written + tail_len);
-    if (ftruncate(fileno(f), (off_t)new_size) != 0) {
+    if (!same_length && ftruncate(fileno(f), (off_t)new_size) != 0) {
         fclose(f);
         if (msg) snprintf(msg, msg_size, "Partial write error: truncate failed.");
         return false;
     }
-    fclose(f);
+    /* 小さい書き込みは fclose() で初めてディスクへ出るので、ここも確かめる */
+    if (fclose(f) != 0) {
+        if (msg) snprintf(msg, msg_size, "Partial write error: write failed.");
+        return false;
+    }
 
     if (msg) {
         snprintf(msg, msg_size,
@@ -3187,6 +3206,16 @@ static void fedit_emergency_save_path(const char *orig, char *out, size_t outsz)
  * Editor fedit - フルスクリーンエディタモード
  * ======================================================================== */
 
+/* 直前の解析で {} 式が拒否されていればエラーを出して true を返す。
+ * (bi.py の BiEditor._expr_rejected と同じ) */
+static bool editor_expr_rejected(BiEditor *editor) {
+    if (!editor->parser.expr_error) return false;
+    editor->parser.expr_error = false;
+    display_stderr(&editor->display, "Invalid expression.",
+                   editor->scriptingflag, editor->verbose);
+    return true;
+}
+
 void editor_fedit(BiEditor *editor) {
     bool stroke = false;
     int ch = 0;
@@ -3417,8 +3446,11 @@ void editor_fedit(BiEditor *editor) {
                 if (strlen(line) > 2 && line[0] == '/' && line[1] == '/') {
                     // Hex検索 (//で始まる)
                     ByteArray sm;
+                    editor->parser.expr_error = false;
                     parser_get_hexs(&editor->parser, line, 2, &sm);
-                    if (sm.size > 0) {
+                    if (editor_expr_rejected(editor)) {
+                        bytearray_free(&sm);
+                    } else if (sm.size > 0) {
                         bytearray_free(&editor->search.smem);
                         editor->search.smem = sm;
                         editor->search.regexp = false;
@@ -4015,6 +4047,7 @@ static int editor_commandline_single(BiEditor *editor, const char *line) {
     const char *parsed_line = (line[0] == '@') ? line : parser_comment(line);
     
     if (parsed_line[0] == '\0') return -1;
+    editor->parser.expr_error = false;
 
     /* エンディアン切り替え (_big / _little) */
     if (parsed_line[0] == '_') {
@@ -4247,7 +4280,7 @@ static int editor_commandline_single(BiEditor *editor, const char *line) {
             size_t idx = 1;
             uint64_t v = parser_expression(&editor->parser, parsed_line, &idx);
             if (v == UNKNOWN) {
-                display_stderr(&editor->display, "Syntax error: Invalid expression.",
+                display_stderr(&editor->display, "Invalid expression.",
                               editor->scriptingflag, editor->verbose);
                 return -1;
             }
@@ -4315,6 +4348,10 @@ static int editor_commandline_single(BiEditor *editor, const char *line) {
             // Hex検索 (//で始まる)
             ByteArray sm;
             parser_get_hexs(&editor->parser, parsed_line, 2, &sm);
+            if (editor_expr_rejected(editor)) {
+                bytearray_free(&sm);
+                return -1;
+            }
             if (sm.size > 0) {
                 bytearray_free(&editor->search.smem);
                 editor->search.smem = sm;
@@ -4603,6 +4640,9 @@ static int editor_commandline_single(BiEditor *editor, const char *line) {
         }
     }
 
+    /* {} 式が拒否されたら、省略扱いにせずここで止める */
+    if (editor_expr_rejected(editor)) return -1;
+
     if (x2 < x) x2 = x;
     idx = parser_skipspc(parsed_line, idx);
 
@@ -4765,6 +4805,10 @@ int execute_command(BiEditor *editor, const char *line, size_t idx,
                 }
             } else {
                 idx = parser_get_hexs(&editor->parser, line, idx, &m);
+            }
+            if (editor_expr_rejected(editor)) {
+                bytearray_free(&m);
+                return -1;
             }
             bytearray_free(&editor->memory.yank);
             editor->memory.yank = m;
@@ -5089,6 +5133,11 @@ int execute_command(BiEditor *editor, const char *line, size_t idx,
             idx = parser_get_hexs(&editor->parser, line, idx, &pattern);
         }
 
+        if (editor_expr_rejected(editor)) {
+            bytearray_free(&pattern);
+            return -1;
+        }
+
         if (pattern.size == 0) {
             display_stderr(&editor->display, "No data specified.", 
                            editor->scriptingflag, editor->verbose);
@@ -5345,6 +5394,7 @@ int execute_command(BiEditor *editor, const char *line, size_t idx,
             }
         }
 
+        if (editor_expr_rejected(editor)) return -1;
         if (!editor_check_op_range(editor, x, x2)) return -1;
         /* 破綻点修正: times(繰り返し回数)に上限が無かったため、Python版と
          * 同様の対策としてcompareコマンドのFCMP_MAXNに倣った上限を設ける
@@ -5396,6 +5446,7 @@ int execute_command(BiEditor *editor, const char *line, size_t idx,
     // 第3引数を取得
     idx = parser_skipspc(line, idx);
     uint64_t x3 = parser_expression(&editor->parser, line, &idx);
+    if (editor_expr_rejected(editor)) return -1;
     if (x3 == UNKNOWN) {
         display_stderr(&editor->display, "Invalid parameter.", 
                       editor->scriptingflag, editor->verbose);
@@ -6097,6 +6148,11 @@ int editor_scommand(BiEditor *editor, uint64_t start, uint64_t end,
             // 16進数
             ByteArray sm;
             idx = parser_get_hexs(&editor->parser, line, idx + 1, &sm);
+            if (editor_expr_rejected(editor)) {
+                editor_dec_undo(editor);  /* 変更なしのままキャンセル */
+                bytearray_free(&sm);
+                return -1;
+            }
             bytearray_free(&editor->search.smem);
             editor->search.smem = sm;
             editor->search.regexp = false;
@@ -6137,6 +6193,11 @@ int editor_scommand(BiEditor *editor, uint64_t start, uint64_t end,
         if (line[idx] == '/') {
             // 16進数
             idx = parser_get_hexs(&editor->parser, line, idx + 1, &replacement);
+            if (editor_expr_rejected(editor)) {
+                editor_dec_undo(editor);  /* 変更なしのままキャンセル */
+                bytearray_free(&replacement);
+                return -1;
+            }
         } else {
             // 文字列
             char str[LINE_MAX_SIZE];

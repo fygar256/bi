@@ -147,7 +147,8 @@ except ImportError:
 
 
 # ========================================================================
-# グローバル変数: @コマンド(exec)や{}式(eval)からアクセス可能
+# グローバル変数: @コマンド(exec)からアクセス可能
+# ({}式は数値と演算子だけの電卓で、ここの変数は参照できない)
 #   mem  -- 編集中ファイルのバイト列 (bytearray)。MemoryBuffer.mem は
 #           このグローバルを直接参照するプロパティで、二重管理はしない。
 #   cp   -- 現在のカーソル位置 (int, current position)。BiEditor.cp も同様。
@@ -928,13 +929,13 @@ class Display:
             #   2行目: modified = m/n ("7" の桁)
             u = 'u' if self.utf8 else 'a'
             m = 'i' if self.insmod else 'o'
-            self._putline(0, f'{"bi Py 3.5.3 by Taisuke Maekawa":<43}{u}{m}')
+            self._putline(0, f'{"bi Py 3.5.4 by Taisuke Maekawa":<43}{u}{m}')
             self.term.color(5)
             fn = filename[0:30]
             self._putline(1, f'{fn:<30}{len(self.memory.mem):>12}  '
                              f'{"m" if self.memory.modified else "n"}')
             return
-        self._putline(0, f'bi Py version 3.5.3 by Taisuke Maekawa          utf8mode:{"off" if not self.utf8 else "on "}     {"insert   " if self.insmod else "overwrite"}')
+        self._putline(0, f'bi Py version 3.5.4 by Taisuke Maekawa          utf8mode:{"off" if not self.utf8 else "on "}     {"insert   " if self.insmod else "overwrite"}')
         self.term.color(5)
         if len(filename) > 35:
             fn = filename[0:35]
@@ -1113,6 +1114,10 @@ class Parser:
     def __init__(self, memory_buffer, display):
         self.memory = memory_buffer
         self.display = display
+        # {} 式が拒否された印。UNKNOWN だけでは「アドレスの省略」と区別できず、
+        # カレント位置へ黙って書き込んでしまうため、別に覚えておく。
+        # commandline_() が文ごとに消し、BiEditor._expr_rejected() が調べる。
+        self.expr_error = False
 
     @staticmethod
     def to_abs(v):
@@ -1151,6 +1156,9 @@ class Parser:
             v = len(self.memory.mem) - 1 if len(self.memory.mem) != 0 else 0
             v = self.to_abs(v)
         elif ch == '{':
+            # 評価に成功したときだけ元へ戻す (途中の return は全て拒否扱い)
+            prev_error = self.expr_error
+            self.expr_error = True
             idx += 1
             u = ''
             while idx < len(s):
@@ -1183,6 +1191,7 @@ class Parser:
                 v = int(eval(u, {"__builtins__": {}}, {}))
             except Exception:
                 return self.UNKNOWN, idx
+            self.expr_error = prev_error
         elif ch == '^':
             # '^' はファイル先頭を表す値 (bi.doc 記載の仕様)。
             #
@@ -1466,6 +1475,10 @@ class FileManager:
             ② offset に新データを書く
             ③ テールをその直後に書く
             ④ truncate して余剰バイトを除去
+
+        長さが変わらないときはテールが動かないので、①③④を省いて
+        その場で上書きする。巨大なファイルの一部だけを直すときに、
+        後続データを全部メモリへ読み込まずに済む。
         """
         global g_partial
         if not g_partial.active:
@@ -1496,6 +1509,7 @@ class FileManager:
             return False, f"Cannot open '{fn}': permission denied."
         except OSError as e:
             return False, f"Cannot open '{fn}': {e.strerror or e}."
+        same_length = (len(self.memory.mem) == g_partial.length)
         try:
             with f:
                 # ① テールを読み退ける
@@ -1503,7 +1517,7 @@ class FileManager:
                 f.seek(0, 2)                  # ファイル末尾
                 file_size = f.tell()
                 tail = b''
-                if tail_start < file_size:
+                if not same_length and tail_start < file_size:
                     f.seek(tail_start)
                     tail = f.read()
 
@@ -1516,7 +1530,8 @@ class FileManager:
                     f.write(tail)
 
                 # ④ 余剰バイトを除去
-                f.truncate()
+                if not same_length:
+                    f.truncate()
         except OSError:
             return False, f"Partial write error: I/O error while writing '{fn}'."
         if written != len(self.memory.mem):
@@ -2296,10 +2311,22 @@ class BiEditor:
         self.searchsub(self.parser.comment(s))
         self.display.erase_curpos()
     
+    def _expr_rejected(self):
+        """直前の解析で {} 式が拒否されていればエラーを出して True を返す。
+        (bi.c の editor_expr_rejected と同じ)"""
+        if not self.parser.expr_error:
+            return False
+        self.parser.expr_error = False
+        self.stderr("Invalid expression.")
+        return True
+
     def searchsub(self, line):
         """検索サブルーチン"""
         if len(line) > 2 and line[0:2] == '//':
+            self.parser.expr_error = False
             sm, idx = self.parser.get_hexs(line, 2)
+            if self._expr_rejected():
+                return
             self.searchhex(sm)
         elif len(line) > 1 and line[0] == '/':
             m, idx = self.parser.get_restr(line, 1)
@@ -2418,6 +2445,7 @@ class BiEditor:
         """コマンド処理メイン"""
         # self.cp はグローバル cp を直接指すプロパティなので同期不要
         self.cp = self.display.fpos()
+        self.parser.expr_error = False
         if line.startswith('@'):
             # '@'コマンド(Python exec)行はコメント除去をしない。
             # 文字列リテラル内の '#' がコメントと誤認識されるのを防ぐため。
@@ -2677,7 +2705,11 @@ class BiEditor:
                     xf2 = True
         else:
             x2 = x
-        
+
+        # {} 式が拒否されたら、省略扱いにせずここで止める
+        if self._expr_rejected():
+            return -1
+
         if x2 < x:
             x2 = x
         
@@ -2924,6 +2956,8 @@ class BiEditor:
             idx += 1
             if not xf and not xf2:
                 m, idx = self.parser.get_str_or_hexs(line, idx)
+                if self._expr_rejected():
+                    return -1
                 self.memory.yank = list(m)
             else:
                 cnt = self.memory.yankmem(x, x2)
@@ -3095,6 +3129,8 @@ class BiEditor:
             else:
                 bit = Parser.UNKNOWN
 
+            if self._expr_rejected():
+                return -1
             if not self._check_op_range(x, x2):
                 return -1
             # 破綻点修正: times(繰り返し回数)に上限が無く、Pythonレベルの
@@ -3123,7 +3159,9 @@ class BiEditor:
                 m, idx = self.parser.get_str(line, idx + 1)
             else:
                 m, idx = self.parser.get_hexs(line, idx)
-            
+            if self._expr_rejected():
+                return -1
+
             if idx < len(line) and line[idx] == '*':
                 idx += 1
                 v = 0
@@ -3194,6 +3232,8 @@ class BiEditor:
         
         # 残りのコマンドは第3引数が必要
         x3, idx = self.parser.expression(line, idx)
+        if self._expr_rejected():
+            return -1
         if x3 == Parser.UNKNOWN:
             self.stderr("Invalid parameter.")
             return -1
@@ -3763,7 +3803,11 @@ class BiEditor:
                 # 「検索対象あり」チェックだけ通す。実際の削除幅は searchnextnoloop 後に使う self.search.span で決まる。
                 self.search.span = max(1, len(m))
             elif idx < len(line) and line[idx] == '/':
-                self.search.smem, idx = self.parser.get_hexs(line, idx + 1)
+                sm, idx = self.parser.get_hexs(line, idx + 1)
+                if self._expr_rejected():
+                    self.dec_undo()  # 変更なしのままキャンセル
+                    return
+                self.search.smem = sm
                 self.search.regexp = False
                 self.search.remem = ''
                 self.search.span = len(self.search.smem)
@@ -3778,7 +3822,10 @@ class BiEditor:
             return
         
         n, idx = self.parser.get_str_or_hexs(line, idx)
-        
+        if self._expr_rejected():
+            self.dec_undo()  # 変更なしのままキャンセル
+            return
+
         i = start
         cnt = 0
         self.display.jump(i)

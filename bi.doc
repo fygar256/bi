@@ -257,10 +257,8 @@ Remarks
     factor is a number in hexadecimal or decimal with prefix '%'.
     And you can also give values with '[a-z] as marked position,
     ^ as the top of file, . as the current position, and $ as the bottom
-    of file. Python eval() expression is what is enclosed with '{}'.
+    of file. A calculator expression can be enclosed with '{}'.
     You can give values like this {0xff^0x55}.
-    Also, you can give the value of file as mem[x] in {}, x can be specified
-    to current position 'cp'.
 
     '^' AT THE START OF A COMMAND
     '^' is also the bitwise-xor command in its range-omitted form, so
@@ -282,21 +280,26 @@ Remarks
     In partial edit mode '^' is the first address of the loaded window, so
     '^,$' is the way to name the whole window.
 
-    IMPORTANT - mem[x] AND cp INSIDE {} WORK IN bi.py ONLY
-    bi.py evaluates {} with eval(expr, globals()), so mem[] and cp are real
-    globals there and work as described above.
+    WHAT CAN BE WRITTEN INSIDE {}
+    {} is a calculator. Only numbers, hex letters, operators and
+    parentheses are accepted, in both bi.py and bi.c. mem[x] and cp can
+    not be used there (they could until 2026-09-09; the restriction closes
+    a hole that allowed arbitrary code execution).
 
-    bi.c evaluates {} with a much more restricted, security-hardened
-    parser (digits, hex letters, operators and parentheses only, to close
-    a past command-injection hole). Any use of mem[x] or cp is rejected as
-    an invalid expression there. Because bi.c does not currently
-    distinguish an omitted address from a rejected one, the address
-    silently falls back to the current cursor position instead of the
-    value you intended - no error is shown, and with -w the file is
-    written anyway.
+    An expression that is not accepted, or can not be evaluated, stops the
+    command with
 
-    Keep {} expressions in bi.c to plain arithmetic such as {0xff^0x55}.
-    If a script needs mem[x] or cp inside {}, run it with bi.py.
+        Invalid expression.
+
+    and nothing is changed. This applies to every place that takes a value:
+    addresses, data, destinations and repeat counts.
+
+    To use the contents of the file or the current position in a
+    calculation, use the '@' command of bi.py, where mem[] and cp are
+    available:
+
+        @setmem(mem[5], 0x99)      store 0x99 at the address held in mem[5]
+        @setmem(cp+3, 0x99)        store 0x99 at the current position + 3
 
     ^L switches multi-byte boundary from 0 to 3. if utf-8 multi-byte characters
     are not seen, press ^L several times.
@@ -504,6 +507,10 @@ w<file> commands.
 2026-09-02 version 3.5.3.3 '^' (top of file) now works as a command line
                            address, as documented; it stays the xor command
                            when written as '^<data>'.
+2026-12-31 version 3.5.4.3 a rejected {} expression is now 'Invalid
+                           expression.' instead of silently using the
+                           current position; partial write no longer reads
+                           the rest of the file when the length is unchanged.
 --------------------
 
       I don't take any responsibility for the result of application of
