@@ -171,8 +171,8 @@ options:
   -s script.bi, --script script.bi
                         bi script file
   -t TERMCOLOR, --termcolor TERMCOLOR
-                        color scheme: 'black' (white on black), 'white' (black on white), 'color' (multi-color mode);
-                        omit to use terminal default
+                        color scheme: 'black' (white on black), 'white' (black on white), 'color' (multi-color mode, default),
+                        'default' (use terminal default)
   -v, --verbose         verbose when processing script
   -w, --write           write file when exiting script
   -o OFFSET, --offset OFFSET

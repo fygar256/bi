@@ -8,7 +8,7 @@ It uses ANSI terminal escape sequences, so it is for ANSI terminals. It should w
 
 Development environment and operation verification was done on ArchLinux and FreeBSD. 
 
-Try the option `-t color` for multi color terminal.
+Multi color mode (`-t color`) is the default. Use the option `-t default` for the terminal default colors.
 
 The bi is designed to be with high functionality, flexible, lightweight, simple, compact, user-friendly and smoothly responsive. bi can handle original script.
 

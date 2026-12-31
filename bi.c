@@ -956,7 +956,7 @@ void terminal_color(Terminal *term, int col1, int col2) {
         /* 白地に黒: fg=黒(30), bg=白(47) 固定 */
         printf("\x1b[30m\x1b[47m");
     } else {}
-        /* else: 指定なし → カラーエスケープを出力しない（端末本来の色を維持） */
+        /* else: -t default → カラーエスケープを出力しない（端末本来の色を維持） */
     fflush(stdout);
 }
 
@@ -6352,7 +6352,7 @@ int print_usage(char *fn) {
     fprintf(stderr, "  Options can appear before or after <file>.\n");
     fprintf(stderr, "Options:\n");
     fprintf(stderr, "  -s <script>  Execute script file\n");
-    fprintf(stderr, "  -t <color>   Color scheme: 'black' (white on black), 'white' (black on white), 'color' (multi-color); omit for terminal default\n");
+    fprintf(stderr, "  -t <color>   Color scheme: 'black' (white on black), 'white' (black on white), 'color' (multi-color, default), 'default' (terminal default)\n");
     fprintf(stderr, "  -v           Verbose mode (show commands when scripting)\n");
     fprintf(stderr, "  -w           Write file when exiting script\n");
     fprintf(stderr, "  -o <offset>  Partial edit: start offset (hex)\n");
@@ -6418,7 +6418,7 @@ int main(int argc, char *argv[]) {
     const char *filename = NULL;
     const char *scriptfile = NULL;
     const char *command = NULL;   /* -c で指定された単発コマンド */
-    const char *termcol = "";
+    const char *termcol = "color";   /* -t 省略時は color */
     bool verbose = false;
     bool write_on_exit = false;
     size_t partial_offset = 0;

@@ -218,7 +218,7 @@ class Terminal:
     """ターミナル制御を担当するクラス"""
     ESC = '\x1b['
     
-    def __init__(self, termcol='', get_scripting=None):
+    def __init__(self, termcol='color', get_scripting=None):
         self.termcol = termcol
         self.coltab = [30, 91, 94, 95, 92, 96, 93, 97]
         self.bcoltab = [40, 101, 104, 105, 102, 106, 103, 107]
@@ -315,7 +315,7 @@ class Terminal:
         elif self.termcol == 'white':
             # 白地に黒: fg=黒(30), bg=白(47) 固定
             print(f"{self.ESC}30m{self.ESC}47m", end='', flush=True)
-        # else: 指定なし → カラーエスケープを出力しない（端末本来の色を維持）
+        # else: -t default → カラーエスケープを出力しない（端末本来の色を維持）
     
     def resetcolor(self):
         if self._scripting() and not self.force_color: return
@@ -1541,7 +1541,7 @@ class FileManager:
 
 class BiEditor:
     """バイナリエディタのメインクラス"""
-    def __init__(self, termcol=''):
+    def __init__(self, termcol='color'):
         self.scriptingflag = False
         self.verbose = False
         # -c での単発コマンド実行中フラグ。
@@ -3954,8 +3954,8 @@ def main():
     ap.add_argument('file', help='file to edit')
     ap.add_argument('-s', '--script', type=str, default='', metavar='script.bi',
                     help='bi script file')
-    ap.add_argument('-t', '--termcolor', type=str, default='',
-                    help="color scheme: 'black' (white on black), 'white' (black on white), 'color' (multi-color mode); omit to use terminal default")
+    ap.add_argument('-t', '--termcolor', type=str, default='color',
+                    help="color scheme: 'black' (white on black), 'white' (black on white), 'color' (multi-color mode, default), 'default' (use terminal default)")
     ap.add_argument('-v', '--verbose', action='store_true',
                     help='verbose when processing script')
     ap.add_argument('-w', '--write', action='store_true',
