@@ -4745,7 +4745,20 @@ int execute_command(BiEditor *editor, const char *line, size_t idx,
         idx++;
         if (!xf && !xf2) {
             ByteArray m;
-            idx = parser_get_hexs(&editor->parser, line, idx, &m);
+            idx = parser_skipspc(line, idx);
+            if (line[idx] == '/' && line[idx + 1] != '/') {
+                /* y/str: 文字列をヤンクする (bi.py の get_str_or_hexs と同じ)。
+                 * 以前は常に16進データとして解析していたため、文字列形式では
+                 * ヤンクバッファが空になっていた。 */
+                char str[LINE_MAX_SIZE];
+                idx = parser_get_restr(line, idx + 1, str);
+                bytearray_init(&m);
+                for (size_t i = 0; str[i]; i++) {
+                    bytearray_push(&m, (uint8_t)str[i]);
+                }
+            } else {
+                idx = parser_get_hexs(&editor->parser, line, idx, &m);
+            }
             bytearray_free(&editor->memory.yank);
             editor->memory.yank = m;
         } else {
@@ -6057,6 +6070,15 @@ int editor_scommand(BiEditor *editor, uint64_t start, uint64_t end,
             // 正規表現
             char pattern[LINE_MAX_SIZE];
             idx = parser_get_restr(line, idx, pattern);
+            /* 不正な正規表現を「0件置換」と取り違えないよう、ここで検証する。
+             * 不正時は直前の有効な検索パターンを保持する。
+             * 文言は bi.py と共通 (エンジン固有の詳細は付けない)。 */
+            if (!editor_regex_valid(pattern, NULL, 0)) {
+                editor_dec_undo(editor);  /* 変更なしのままキャンセル */
+                display_stderr(&editor->display, "Invalid regular expression.",
+                              editor->scriptingflag, editor->verbose);
+                return -1;
+            }
             editor->search.regexp = true;
             strncpy(editor->search.remem, pattern, sizeof(editor->search.remem) - 1);
             editor->search.remem[sizeof(editor->search.remem) - 1] = '\0';

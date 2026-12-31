@@ -61,8 +61,14 @@ def _fmt_float32(v):
         return '%g' % v
     for prec in range(1, 10):
         t = '%.*g' % (prec, v)
-        if _s.unpack('f', _s.pack('f', float(t)))[0] == v:
-            return t
+        try:
+            if _s.unpack('f', _s.pack('f', float(t)))[0] == v:
+                return t
+        except OverflowError:
+            # 最大値付近では、丸めた値が float32 の範囲を超えることがある
+            # (例: 3.4028235e+38 -> '3e+38' は可、'3.403e+38' は範囲外)。
+            # C の strtof() は inf を返して不一致になるので、同様に次の桁へ進む。
+            continue
     return '%.9g' % v
 
 
@@ -1812,6 +1818,12 @@ class BiEditor:
         self.term.clear()
     
     def invoke_shell(self, line):
+        if self.scriptingflag:
+            # -s/-c では画面操作もキー入力待ちもしない (bi.c と同じ)。
+            # cron など端末の無い環境で getch() が例外になるのを防ぐ。
+            sys.stdout.flush()
+            os.system(line.lstrip())
+            return
         self.term.color(7)
         print()
         os.system(line.lstrip())
@@ -2272,9 +2284,11 @@ class BiEditor:
         self.display.disp_curpos()
         self.term.locate(0, self.display.BOTTOMLN)
         self.term.color(7)
-        readline.set_pre_input_hook(lambda: (readline.insert_text('/'), readline.redisplay()))
-        
-        s = self.history.getln("", "search")
+        # '/' は入力欄へ差し込まず、プロンプトとして表示して後から補う (bi.c と
+        # 同じ)。pre_input_hook による差し込みは libedit 版 readline や
+        # readline の無い環境では働かず、検索パターンの先頭が欠けていた。
+        readline.set_pre_input_hook(None)
+        s = '/' + self.history.getln("/", "search")
         self.searchsub(self.parser.comment(s))
         self.display.erase_curpos()
     
@@ -3728,6 +3742,15 @@ class BiEditor:
             idx += 1
             if idx < len(line) and line[idx] != '/':
                 m, idx = self.parser.get_restr(line, idx)
+                # 不正な正規表現を「0件置換」と取り違えないよう、ここで検証する。
+                # 不正時は直前の有効な検索パターンを保持する。
+                # 文言は bi.c と共通 (エンジン固有の詳細は付けない)。
+                try:
+                    re.compile(m)
+                except re.error:
+                    self.dec_undo()  # 変更なしのままキャンセル
+                    self.stderr("Invalid regular expression.")
+                    return
                 self.search.regexp = True
                 self.search.remem = m
                 # span はマッチ実行後に hitre() が更新するため、ここでは 1 以上の仮値を設定して
