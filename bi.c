@@ -508,6 +508,11 @@ static bool g_big_endian = false;
  * true のとき x/?/f 等の表示系コマンドは -v 非依存で標準出力へ出す。 */
 static bool g_cmdmode = false;
 
+/* q! が実行された印。-c の自動書き込みを取りやめる判定に使う。
+ * t/T で呼んだスクリプト内の q! はそのスクリプトを終えるだけなので、
+ * t/T の処理が戻るときに消す。 */
+static bool g_quit_discard = false;
+
 /* ========================================================================
  * readline代替実装（readlineライブラリがない環境用）
  * ======================================================================== */
@@ -4054,6 +4059,7 @@ static int editor_commandline_single(BiEditor *editor, const char *line) {
         }
         return 0;
     } else if (strcmp(parsed_line, "q!") == 0) {
+        g_quit_discard = true;
         return 0;
     } else if (strcmp(parsed_line, "wq") == 0 || strcmp(parsed_line, "wq!") == 0) {
         char msg[256];
@@ -4465,6 +4471,7 @@ static int editor_commandline_single(BiEditor *editor, const char *line) {
             if (*scriptfile) {
                 printf("\n");
                 int result = editor_scripting(editor, scriptfile);
+                g_quit_discard = false;   /* スクリプト内の q! は外へ波及させない */
 
                 /* [重大な欠陥の修正] bi.py の同箇所
                  * (self.verbose and not self.scriptingflag: 待機→
@@ -6485,7 +6492,14 @@ int main(int argc, char *argv[]) {
         }
         if (command) {
             g_cmdmode = true;
+            g_quit_discard = false;   /* -s のスクリプト内の q! は対象外 */
             editor_commandline(&editor, command);
+            /* q! は変更の破棄を意味するので、下の自動書き込みを行わない
+             * (-w 指定時も同じ)。戻り値 0 は t/T の正常終了でも返るため、
+             * 判定には使えない。 */
+            if (g_quit_discard) {
+                editor.memory.lastchange = false;
+            }
             g_cmdmode = false;
         }
 

@@ -1532,6 +1532,10 @@ class BiEditor:
         # -c での単発コマンド実行中フラグ。
         # True のとき x/?/f 等の表示系コマンドは -v 非依存で標準出力へ出す。
         self.cmdmode = False
+        # q! が実行された印。-c の自動書き込みを取りやめる判定に使う。
+        # t/T で呼んだスクリプト内の q! はそのスクリプトを終えるだけなので、
+        # t/T の処理が戻るときに消す (bi.c の g_quit_discard と同じ)。
+        self.quit_discard = False
         self.term = Terminal(termcol, get_scripting=lambda: self.scriptingflag)
         self.memory = MemoryBuffer()
         self.memory.set_untracked_mutation_hook(self._warn_untracked_mutation)
@@ -2447,6 +2451,7 @@ class BiEditor:
                 return -1
             return 0
         elif line == 'q!':
+            self.quit_discard = True
             return 0
         elif line == 'wq' or line == 'wq!':
             if g_partial.active:
@@ -2538,6 +2543,7 @@ class BiEditor:
                 self.verbose = True if line[0] == 'T' else False
                 print("")
                 self.scripting(s)
+                self.quit_discard = False   # スクリプト内の q! は外へ波及させない
                 # [破綻点修正] verbose時に無条件で Terminal.getch()(キー
                 # 入力待ち)と画面クリアを行っていたため、-s/-c(非対話)
                 # 実行中にネストした T(verboseなスクリプト呼び出し)が
@@ -3982,7 +3988,12 @@ def main():
                     print('Nothing done.')
             if args.command is not None:
                 editor.cmdmode = True
+                editor.quit_discard = False   # -s のスクリプト内の q! は対象外
                 editor.commandline(args.command)
+                # q! は変更の破棄を意味するので、下の自動書き込みを行わない
+                # (-w 指定時も同じ)。
+                if editor.quit_discard:
+                    editor.memory.lastchange = False
                 editor.cmdmode = False
             # -c 実行時は変更があれば自動で書き込む（-w 指定がなくても）。
             # -s 単独の挙動は従来どおり（-w 指定時のみ書き込み）。
